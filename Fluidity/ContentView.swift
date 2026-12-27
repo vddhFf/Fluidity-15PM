@@ -20,16 +20,9 @@ struct ContentView: View {
     @AppStorage("animCloseSpeed") private var closeSpeed = 0.70
     @AppStorage("animSyncHome") private var syncHome = true
     @AppStorage("appWallpaperZoomEnabled") private var wallpaperZoomEnabled = true
-    @AppStorage("ios18AppAnimation") private var ios18AppAnimationEnabled = true
-    @AppStorage("glassRemoveRingShadow") private var removeGlassRingShadow = true
-    @AppStorage("glassRemoveHighlights") private var removeGlassHighlights = true
-    @AppStorage("notificationIconFlyInDisabled") private var disableNotificationIconFlyIn = false
-    @AppStorage("fullBloodedGlass") private var fullBloodedGlass = false
-    @AppStorage("controlCenterAnimations") private var enableControlCenterAnimations = true
     @AppStorage("thermalThrottlingDisabled") private var thermalThrottlingDisabled = true
     @State private var phase: Phase = .idle
     @State private var wallpaperPhase: Phase = .idle
-    @State private var glassPhase: Phase = .idle
     @State private var thermalPhase: Phase = .idle
     @State private var thermalStateText =
         ContentView.thermalStateDescription(ProcessInfo.processInfo.thermalState)
@@ -45,16 +38,12 @@ struct ContentView: View {
         wallpaperPhase != .idle && wallpaperPhase != .done && wallpaperPhase != .failed
     }
 
-    private var isGlassRunning: Bool {
-        glassPhase != .idle && glassPhase != .done && glassPhase != .failed
-    }
-
     private var isThermalRunning: Bool {
         thermalPhase != .idle && thermalPhase != .done && thermalPhase != .failed
     }
 
     private var isBusy: Bool {
-        isRunning || isWallpaperRunning || isGlassRunning || isThermalRunning
+        isRunning || isWallpaperRunning || isThermalRunning
     }
 
     private var progressTitle: String {
@@ -103,7 +92,7 @@ struct ContentView: View {
         case .find:
             return "正在查找动画设置…"
         case .remote, .remote2:
-            return "正在应用 App 动画…"
+            return "正在应用壁纸缩放…"
         case .remote3:
             return "正在完成…"
         default:
@@ -115,7 +104,7 @@ struct ContentView: View {
         if isWallpaperRunning { return wallpaperProgressTitle }
         if wallpaperPhase == .failed { return "重试" }
         if wallpaperPhase == .done { return "再次应用" }
-        return "应用 App 动画"
+        return "应用壁纸缩放"
     }
 
     private var wallpaperStatusText: String {
@@ -128,43 +117,6 @@ struct ContentView: View {
             return "已应用。可修改开关后再次应用，无需重启。"
         default:
             return wallpaperProgressTitle
-        }
-    }
-
-    private var glassProgressTitle: String {
-        switch glassPhase {
-        case .kaslr:
-            return "正在绕过 KASLR…"
-        case .exploit:
-            return "正在执行漏洞利用…"
-        case .find:
-            return "正在定位控制中心…"
-        case .remote, .remote2:
-            return "正在应用控制中心动画…"
-        case .remote3:
-            return "正在完成…"
-        default:
-            return ""
-        }
-    }
-
-    private var glassButtonTitle: String {
-        if isGlassRunning { return glassProgressTitle }
-        if glassPhase == .failed { return "重试" }
-        if glassPhase == .done { return "再次应用" }
-        return "应用控制中心动画"
-    }
-
-    private var glassStatusText: String {
-        switch glassPhase {
-        case .idle:
-            return "就绪。"
-        case .failed:
-            return "失败 — 如果重试无效，请重启后再试。"
-        case .done:
-            return "已应用。可修改选项后再次应用，无需重启。"
-        default:
-            return glassProgressTitle
         }
     }
 
@@ -244,7 +196,7 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Fluidity")
                             .font(.title2.weight(.bold))
-            Text("SpringBoard 动画、壁纸缩放与控制中心动画")
+            Text("SpringBoard 动画与壁纸缩放")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -306,10 +258,6 @@ struct ContentView: View {
             }
 
             Section {
-                Toggle("启用 iOS 18 打开/关闭 App 动画",
-                       isOn: $ios18AppAnimationEnabled)
-                    .disabled(isBusy)
-
                 Toggle("打开/关闭应用时启用壁纸缩放", isOn: $wallpaperZoomEnabled)
                     .disabled(isBusy)
 
@@ -338,44 +286,9 @@ struct ContentView: View {
                     }
                 }
             } header: {
-                Text("打开/关闭 App 动画")
+                Text("壁纸缩放")
             } footer: {
-                Text("iOS 18 动画：关闭 iOS 26 的 Genie 转场，恢复 iOS 18 风格的全屏缩放动画。壁纸缩放：恢复打开/关闭应用时的 1.20× 缩放。两项可独立开关。\n通过 RemoteCall 实时应用到 SpringBoard，无需注销重启；关闭 iOS 18 动画后再次应用，新的打开/关闭动画会立即恢复默认转场。")
-            }
-
-            Section {
-                Toggle("开启控制中心背景下沉与按钮渐变动画",
-                       isOn: $enableControlCenterAnimations)
-                    .disabled(isBusy)
-
-                Button(action: runGlassCleanup) {
-                    HStack(spacing: 8) {
-                        if isGlassRunning {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(.white)
-                        }
-                        Text(glassButtonTitle)
-                            .fontWeight(.semibold)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(isBusy || !supported)
-
-                if glassPhase != .idle {
-                    statusView(glassPhase, glassStatusText)
-                    Button {
-                        showLog = true
-                    } label: {
-                        Label("查看日志", systemImage: "doc.text.magnifyingglass")
-                    }
-                }
-            } header: {
-                Text("控制中心动画")
-            } footer: {
-                Text("通过 RemoteCall 实时调整 SpringBoard 的控制中心动画：\n• 开启：恢复控制中心下拉时的背景下沉与按钮渐变动画。\n• 仅保留控制中心动画入口；液态玻璃与通知中心设置按钮已移除。\n重启或 SpringBoard 重建图层后，可能需要重新应用。")
+                Text("恢复打开/关闭应用时的 1.20× 壁纸缩放。通过 RemoteCall 实时应用到 SpringBoard，无需注销重启。")
             }
 
             Section {
@@ -495,24 +408,6 @@ struct ContentView: View {
         if let text = value(after: "--wallpaper-enabled=") {
             wallpaperZoomEnabled = (text as NSString).boolValue
         }
-        if let text = value(after: "--ios18-anim=") {
-            ios18AppAnimationEnabled = (text as NSString).boolValue
-        }
-        if let text = value(after: "--glass-ring=") {
-            removeGlassRingShadow = (text as NSString).boolValue
-        }
-        if let text = value(after: "--glass-highlights=") {
-            removeGlassHighlights = (text as NSString).boolValue
-        }
-        if let text = value(after: "--icon-flyin-disabled=") {
-            disableNotificationIconFlyIn = (text as NSString).boolValue
-        }
-        if let text = value(after: "--full-glass=") {
-            fullBloodedGlass = (text as NSString).boolValue
-        }
-        if let text = value(after: "--cc-animations=") {
-            enableControlCenterAnimations = (text as NSString).boolValue
-        }
         if let text = value(after: "--thermal=") {
             thermalThrottlingDisabled = (text as NSString).boolValue
         }
@@ -559,31 +454,9 @@ struct ContentView: View {
         wallpaperPhase = .kaslr
         showLog = false
         UIApplication.shared.isIdleTimerDisabled = true
-        FluidityApplyWallpaperZoom(wallpaperZoomEnabled,
-                                   ios18AppAnimationEnabled) { newPhase in
+        FluidityApplyWallpaperZoom(wallpaperZoomEnabled) { newPhase in
             DispatchQueue.main.async {
                 finishWallpaperPhase(newPhase)
-            }
-        }
-    }
-
-    private func finishGlassPhase(_ newPhase: FluidityPhase) {
-        guard let mapped = Phase(rawValue: Int(newPhase.rawValue)) else { return }
-        glassPhase = mapped
-        if mapped == .failed || mapped == .done {
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
-    }
-
-    private func runGlassCleanup() {
-        guard !isBusy, supported else { return }
-        glassPhase = .kaslr
-        showLog = false
-        UIApplication.shared.isIdleTimerDisabled = true
-        FluidityApplyGlassCleanup(false, false, false, false,
-                                  enableControlCenterAnimations) { newPhase in
-            DispatchQueue.main.async {
-                finishGlassPhase(newPhase)
             }
         }
     }

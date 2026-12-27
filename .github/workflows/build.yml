@@ -69,46 +69,6 @@ jobs:
             DEVELOPMENT_TEAM="" \
             build | tee build.log
 
-      - name: Build Control Center animation dylib
-        run: |
-          set -euo pipefail
-          APP_PATH=$(find build -type d -name Fluidity.app -print -quit)
-          test -n "$APP_PATH"
-          mkdir -p "$APP_PATH/Frameworks"
-          xcrun --sdk iphoneos clang \
-            -arch arm64e \
-            -miphoneos-version-min=16.0 \
-            -dynamiclib \
-            -fobjc-arc \
-            -framework UIKit \
-            -framework Foundation \
-            -framework CoreGraphics \
-            -install_name @rpath/CCAnim.dylib \
-            -o "$APP_PATH/Frameworks/CCAnim.dylib" \
-            Fluidity/remotecall/CCAnimDylib.m
-          xcrun --sdk iphoneos clang \
-            -arch arm64e \
-            -miphoneos-version-min=16.0 \
-            -dynamiclib \
-            -fobjc-arc \
-            -framework UIKit \
-            -framework Foundation \
-            -framework CoreGraphics \
-            -install_name @rpath/SBAnim.dylib \
-            -o "$APP_PATH/Frameworks/SBAnim.dylib" \
-            Fluidity/remotecall/SBAnimDylib.m
-          ls -l "$APP_PATH/Frameworks/CCAnim.dylib"
-          ls -l "$APP_PATH/Frameworks/SBAnim.dylib"
-          # Ad-hoc sign the nested dylibs so a sideloading tool does not leave
-          # them unsigned. A team-signed IPA should re-sign them with the app
-          # certificate; the ad-hoc signature is the unsigned-IPA fallback.
-          codesign --force --sign - --timestamp=none \
-            "$APP_PATH/Frameworks/CCAnim.dylib"
-          codesign --force --sign - --timestamp=none \
-            "$APP_PATH/Frameworks/SBAnim.dylib"
-          codesign --verify --verbose=2 "$APP_PATH/Frameworks/CCAnim.dylib"
-          codesign --verify --verbose=2 "$APP_PATH/Frameworks/SBAnim.dylib"
-
       - name: Package unsigned IPA
         run: |
           set -euo pipefail
@@ -140,23 +100,15 @@ jobs:
 
           - SpringBoard app open/close animation speed controls
           - App open/close wallpaper zoom toggle (1.20x legacy restore, 1.00x current default; dual icon/home zoom modifier override)
-          - Control Center background-sink and button-fade animation (experimental; status-bar provider, provider view/metrics linked to the main controller; global transition/primary hooks disabled)
-          - iOS 18 app open/close animation toggle: SpringBoard dylib hook disables the Genie transition and uses the classic zoom path
-          - Independent iOS 18 animation and wallpaper zoom switches; toggling off updates the SpringBoard dylib live
           - Thermal-throttle control: requests thermalmonitord CommonProduct nominal simulation and shows the live ProcessInfo thermal state
           - App-exit respring fix: clears the retained target exception handler after re-reading the live thread_ro
-          - SBAnim.dylib loading diagnostics (dlerror/control load) and ad-hoc signing of bundled dylibs
-          - Removed the old MTMaterialView zoom/alpha setters that froze SpringBoard
-          - Removed Liquid Glass and Notification Center controls from the app UI
-          - Fixed app-open wallpaper zoom (dual modifier override) and expanded Liquid Glass cleanup to the full window layer tree
-          - Fixed glass/Notification Center apply by reading CSLockScreenDomain root settings directly
+          - Removed the iOS 18 app animation and Control Center animation controls and bundled animation dylibs
           - Simplified Chinese app interface
 
           Known limitations on iOS 27:
           - No 1080p system screen-recording cap (replayd bypasses the limiter for system recordings)
           - No iOS 18-style Control Center/Notification Center pull-down UI (legacy classes removed)
           - Thermal control depends on thermalmonitord exposing CommonProduct; failures are logged and do not change the system state
-          - Control Center animation is experimental and must be re-applied after SpringBoard rebuilds its layers
 
           The IPA is unsigned. Install it with your existing signing or sideloading tool.
           Changes apply live to SpringBoard for the current boot; re-apply after a reboot.

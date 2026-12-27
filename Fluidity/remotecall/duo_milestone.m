@@ -856,8 +856,7 @@ static BOOL RCResolveProcByNameInPIDHash(const char *wanted, uint64_t slide,
 static BOOL RCResolveProcByName(const char *wanted, uint64_t slide,
                                 uint64_t *procOut, pid_t *pidOut,
                                 NSError **error) {
-    if (wanted && strcmp(wanted, "SpringBoard") == 0 &&
-        KRWDuoSystemValueEquals("hw.machine", "iPhone16,2") &&
+    if (wanted && KRWDuoSystemValueEquals("hw.machine", "iPhone16,2") &&
         KRWDuoSystemValueEquals("kern.osversion", "24A446")) {
         return RCResolveProcByNameInPIDHash(wanted, slide, procOut,
                                             pidOut, error);
@@ -2256,7 +2255,6 @@ typedef struct {
 
 typedef struct {
     BOOL enabled;
-    BOOL ios18AppAnimation;
 } RCDuoWallpaperZoomOptions;
 
 typedef struct {
@@ -3204,35 +3202,6 @@ static BOOL RCDuoApplyWallpaperZoom(
         @"RC DUO WALLPAPER_ZOOM PASS2 enabled=%d scale=%.3f target_class=0x%016llx old_imp=0x%016llx new_imp=0x%016llx",
         options->enabled ? 1 : 0, zoomScale, targetClass2, oldImp2,
         sourceImp);
-    NSError *dylibError = nil;
-    BOOL dylibLoaded = NO;
-    if (options->ios18AppAnimation) {
-        dylibLoaded = RCDuoLoadAnimationDylib(
-                signer, targetThread, targetOriginalOptions, exceptionPort,
-                pending, pendingActive, mallocFn, setjmpFn, @"SBAnim.dylib",
-                @"SB_DYLIB", logger, &dylibError);
-        if (!dylibLoaded) {
-            RCLog(logger, @"RC DUO WALLPAPER_ZOOM dylib load failed error=%@",
-                  dylibError.localizedDescription);
-        } else {
-            NSError *envError = nil;
-            if (!RCDuoSetTargetEnvironment(
-                    signer, targetThread, targetOriginalOptions, exceptionPort,
-                    pending, pendingActive, mallocFn, setjmpFn,
-                    "RCDUO_SB_GENIE_DISABLED",
-                    options->ios18AppAnimation ? "1" : "0", logger,
-                    &envError)) {
-                RCLog(logger, @"RC DUO WALLPAPER_ZOOM env failed error=%@",
-                      envError.localizedDescription);
-            }
-        }
-    } else {
-        RCLog(logger,
-              @"RC DUO WALLPAPER_ZOOM dylib skipped ios18_animation=0");
-    }
-    RCLog(logger,
-        @"RC DUO WALLPAPER_ZOOM ios18_animation=%d dylib_loaded=%d",
-        options->ios18AppAnimation ? 1 : 0, dylibLoaded ? 1 : 0);
     if (progress) progress(3);
 #undef RC_ZOOM_MSG
     return YES;
@@ -3931,10 +3900,6 @@ static void RCDuoApplyControlCenterAnimations(
         hookTransition ? 1 : 0, hookPrimary ? 1 : 0,
         providerViewBefore, providerView,
         providerMetricsBefore, providerMetrics, mainBackground);
-    (void)RCDuoLoadAnimationDylib(
-        signer, targetThread, targetOriginalOptions, exceptionPort,
-        pending, pendingActive, mallocFn, setjmpFn, @"CCAnim.dylib",
-        @"CC_DYLIB", logger, &ccError);
 #undef RC_CC_MSG
 }
 
@@ -3958,11 +3923,6 @@ static BOOL RCDuoApplyGlassCleanup(
                 signer, targetThread, targetOriginalOptions, exceptionPort,
                 pending, pendingActive, disableIconFlyIn, fullGlass, progress,
                 logger, error)) return NO;
-    }
-    if (options->enableControlCenterAnimations) {
-        RCDuoApplyControlCenterAnimations(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, logger);
     }
     BOOL removeRing = options->removeRingShadow && !fullGlass;
     BOOL removeHighlights = options->removeHighlights && !fullGlass;
@@ -4766,7 +4726,8 @@ static BOOL RCDuoApplyThermalControl(
         return NO;
     }
 
-    uint64_t simulation = UINT64_MAX;
+    uint64_t simulation = 0;
+    BOOL simulationKnown = NO;
     uint64_t simResponds = 0;
     uint64_t simRespondsArgs[3] = {
         product, selectorResponds, selectorSimulation };
@@ -4782,11 +4743,14 @@ static BOOL RCDuoApplyThermalControl(
                 pending, pendingActive, objcMsgSend, simArgs, 2, NULL, 0,
                 &simValue, logger, NULL, @"thermal-simulation")) {
             simulation = simValue;
+            simulationKnown = YES;
         }
     }
     RCLog(logger,
-        @"RC DUO THERMAL PASS class=0x%016llx instance=0x%016llx put=0x%016llx simulation=%llu",
-        productClass, product, putResult, simulation);
+        @"RC DUO THERMAL PASS class=0x%016llx instance=0x%016llx put=0x%016llx simulation=%lld simulation_known=%d",
+        productClass, product, putResult,
+        simulationKnown ? (long long)simulation : -1LL,
+        simulationKnown ? 1 : 0);
     if (progress) progress(3);
     return YES;
 }
@@ -5768,11 +5732,10 @@ BOOL krw_duo_apply_animation_speed(
 }
 
 BOOL krw_duo_apply_wallpaper_zoom(
-    BOOL enabled, BOOL ios18AppAnimation,
+    BOOL enabled,
     void (^progress)(NSInteger), krw_log_block_t logger, NSError **error) {
     RCDuoWallpaperZoomOptions options = {
         .enabled = enabled,
-        .ios18AppAnimation = ios18AppAnimation,
     };
     return RCRunDuoRemoteCall(NULL, &options, NULL, NULL, "SpringBoard",
                               progress, logger, error);
