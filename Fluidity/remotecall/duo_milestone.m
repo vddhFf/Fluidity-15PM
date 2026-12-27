@@ -4497,7 +4497,11 @@ static BOOL RCDuoApplyThermalControl(
         kThermalNominalOffset = 144,
         kThermalRespondsOffset = 152,
         kThermalSimulationOffset = 176,
-        kThermalBufferSize = 256,
+        kThermalCPMSHelperOffset = 208,
+        kThermalTGraphSamplerOffset = 224,
+        kThermalProductObjOffset = 240,
+        kThermalValueForKeyOffset = 256,
+        kThermalBufferSize = 320,
     };
     uint8_t bytes[kThermalBufferSize] = {0};
     memcpy(bytes + kThermalClassOffset, "CommonProduct", 14);
@@ -4512,6 +4516,10 @@ static BOOL RCDuoApplyThermalControl(
     memcpy(bytes + kThermalRespondsOffset, "respondsToSelector:", 20);
     memcpy(bytes + kThermalSimulationOffset,
            "isThermalSimulationModeEnabled", 31);
+    memcpy(bytes + kThermalCPMSHelperOffset, "CPMSHelper", 11);
+    memcpy(bytes + kThermalTGraphSamplerOffset, "TGraphSampler", 14);
+    memcpy(bytes + kThermalProductObjOffset, "productObj", 11);
+    memcpy(bytes + kThermalValueForKeyOffset, "valueForKey:", 12);
 
     uint64_t buffer = 0;
     uint64_t mallocArgs[1] = { kThermalBufferSize };
@@ -4593,8 +4601,75 @@ static BOOL RCDuoApplyThermalControl(
             pending, pendingActive, selRegisterName, selectorArgs, 1,
             NULL, 0, &selectorSimulation, logger, error,
             @"thermal-sel-simulation")) return NO;
+    uint64_t selectorValueForKey = 0;
+    selectorArgs[0] = buffer + kThermalValueForKeyOffset;
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterName, selectorArgs, 1,
+            NULL, 0, &selectorValueForKey, logger, error,
+            @"thermal-sel-valueforkey")) return NO;
 
     uint64_t product = 0;
+    uint64_t productObjString = 0;
+    uint64_t productStringArgs[3] = {
+        selectorNSString, selectorString, buffer + kThermalProductObjOffset };
+    if (RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, objcMsgSend, productStringArgs, 3, NULL, 0,
+            &productObjString, logger, NULL, @"thermal-product-string") &&
+        productObjString) {
+        for (unsigned helperIndex = 0;
+             helperIndex < 2 && !product; helperIndex++) {
+            uint64_t helperClass = 0;
+            uint64_t helperClassArgs[1] = {
+                buffer + (helperIndex == 0
+                    ? kThermalCPMSHelperOffset
+                    : kThermalTGraphSamplerOffset) };
+            if (!RCDuoRemoteDispatch(
+                    signer, targetThread, targetOriginalOptions,
+                    exceptionPort, pending, pendingActive, objcGetClass,
+                    helperClassArgs, 1, NULL, 0, &helperClass, logger, NULL,
+                    @"thermal-helper-class") || !helperClass) {
+                continue;
+            }
+            uint64_t helperResponds = 0;
+            uint64_t helperRespondsArgs[3] = {
+                helperClass, selectorResponds, selectorShared };
+            if (!RCDuoRemoteDispatch(
+                    signer, targetThread, targetOriginalOptions,
+                    exceptionPort, pending, pendingActive, objcMsgSend,
+                    helperRespondsArgs, 3, NULL, 0, &helperResponds, logger,
+                    NULL, @"thermal-helper-responds") ||
+                !(helperResponds & 0xff)) {
+                continue;
+            }
+            uint64_t helper = 0;
+            uint64_t helperArgs[2] = { helperClass, selectorShared };
+            if (!RCDuoRemoteDispatch(
+                    signer, targetThread, targetOriginalOptions,
+                    exceptionPort, pending, pendingActive, objcMsgSend,
+                    helperArgs, 2, NULL, 0, &helper, logger, NULL,
+                    @"thermal-helper-shared") || !helper) {
+                continue;
+            }
+            uint64_t valueArgs[3] = {
+                helper, selectorValueForKey, productObjString };
+            uint64_t helperProduct = 0;
+            if (!RCDuoRemoteDispatch(
+                    signer, targetThread, targetOriginalOptions,
+                    exceptionPort, pending, pendingActive, objcMsgSend,
+                    valueArgs, 3, NULL, 0, &helperProduct, logger, NULL,
+                    @"thermal-helper-product") || !helperProduct) {
+                continue;
+            }
+            product = helperProduct;
+            RCLog(logger,
+                @"RC DUO THERMAL helper=%s product=0x%016llx",
+                helperIndex == 0 ? "CPMSHelper" : "TGraphSampler",
+                product);
+        }
+    }
+    if (!product) {
     uint64_t sharedArgs[3] = { productClass, selectorResponds, selectorShared };
     uint64_t responds = 0;
     if (!RCDuoRemoteDispatch(
@@ -4642,6 +4717,7 @@ static BOOL RCDuoApplyThermalControl(
                     NULL, 0, &product, logger, error,
                     @"thermal-default")) return NO;
         }
+    }
     }
     if (!product) {
         RCLog(logger, @"RC DUO THERMAL FAIL class=0x%016llx instance=0",
