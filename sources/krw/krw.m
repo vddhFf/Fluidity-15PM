@@ -230,6 +230,11 @@ static const KRWSocketTarget kSocketTargets[] = {
     {"iphone12,8-24B156", 0xfffffff00acff058ULL,
      0xfffffff007c631b8ULL, 0xfffffff007c631c0ULL,
      0xfffffff00acc0038ULL},
+    // iPhone 13 Pro (iPhone14,2) 27.2.1 24B156: pid hash, PPL aperture
+    // count/table, and socket debug flag from the exact kernelcache.
+    {"iphone14,2-24B156", 0xfffffff00adf42d8ULL,
+     0xfffffff007c6f678ULL, 0xfffffff007c6f680ULL,
+     0xfffffff00adb4478ULL},
 };
 
 static const KRWSocketTarget *SocketTargetForProfile(
@@ -1063,6 +1068,14 @@ static void KSLideLogToContext(void *opaque, const char *message) {
             KRWTargetProfileName(_profile)],
         @"kernelcache",
     ];
+    NSURL *documents = [[[NSFileManager defaultManager]
+        URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask]
+        firstObject];
+    for (NSString *name in names) {
+        NSString *path = [documents URLByAppendingPathComponent:name].path;
+        if (path.length && [[NSFileManager defaultManager]
+                fileExistsAtPath:path]) return path;
+    }
     for (NSString *name in names) {
         NSString *path = [NSBundle.mainBundle pathForResource:name ofType:nil];
         if (path.length) return path;

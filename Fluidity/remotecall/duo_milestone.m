@@ -490,7 +490,8 @@ static BOOL RCQuiesceTransport(uint32_t timeoutMs, krw_log_block_t logger,
 static BOOL RCIsOldKernelVALayout(void) {
     KRWDuoRemoteCallTarget target = KRWDuoRemoteCallCurrentTarget();
     return target == KRWDuoRemoteCallTarget24A446H18Phone16 ||
-           target == KRWDuoRemoteCallTarget24A446H18Phone14;
+           target == KRWDuoRemoteCallTarget24A446H18Phone14 ||
+           target == KRWDuoRemoteCallTarget24B156Phone14;
 }
 
 static uint64_t RCVAMask(void) {
@@ -579,8 +580,9 @@ static uint32_t RCPIDHash(uint32_t pid) {
  * proc + proc_task form the rest of the RemoteCall code uses.
  */
 static void RCDeriveProcTaskOffset(uint64_t proc) {
-    if (KRWDuoRemoteCallCurrentTarget() !=
-            KRWDuoRemoteCallTarget24A446H18Phone16 ||
+    KRWDuoRemoteCallTarget current = KRWDuoRemoteCallCurrentTarget();
+    if ((current != KRWDuoRemoteCallTarget24A446H18Phone16 &&
+         current != KRWDuoRemoteCallTarget24B156Phone14) ||
         TerminusResolvedProcTaskOffset != 0 || !RCIsKernelPointer(proc)) {
         return;
     }
@@ -859,6 +861,8 @@ static BOOL RCResolveProcByName(const char *wanted, uint64_t slide,
     if (wanted && strcmp(wanted, "SpringBoard") == 0 &&
         (KRWDuoRemoteCallCurrentTarget() ==
              KRWDuoRemoteCallTarget24A446H18Phone14 ||
+         KRWDuoRemoteCallCurrentTarget() ==
+             KRWDuoRemoteCallTarget24B156Phone14 ||
          (KRWDuoSystemValueEquals("hw.machine", "iPhone16,2") &&
           KRWDuoSystemValueEquals("kern.osversion", "24A446")))) {
         return RCResolveProcByNameInPIDHash(wanted, slide, procOut,

@@ -373,8 +373,10 @@ int krw_kread_bulk_session_begin(void) {
                 @"bulk session requested before KRW initialization");
         }
         if ([gContext supportsStableSocketCarrier]) {
-            return SetError(KRWStatusInvalidArgument,
-                @"bulk ANE session is unavailable after socket carrier setup");
+            // The 24B156 socket carrier serves every read directly; keep the
+            // Duo bulk-session gate a no-op after ANE stops.
+            gLastError = @"";
+            return KRWStatusOK;
         }
         NSError *error = nil;
         if (![gContext beginBulkReadSessionWithError:&error]) {
@@ -403,6 +405,10 @@ int krw_kread_bulk_session_end(void) {
             return SetError(KRWStatusNotReady,
                 @"bulk cleanup requested without a context");
         }
+        if ([gContext supportsStableSocketCarrier]) {
+            gLastError = @"";
+            return KRWStatusOK;
+        }
         NSError *error = nil;
         if (![gContext endBulkReadSessionWithError:&error]) {
             return SetError(KRWStatusPrimitiveFailed,
@@ -430,8 +436,18 @@ int krw_kmax64(uint64_t address, uint64_t value) {
             return SetError(KRWStatusNotReady, @"kmax64 before krw_init");
         }
         if ([gContext supportsStableSocketCarrier]) {
-            return SetError(KRWStatusInvalidArgument,
-                @"atomic kmax64 is unavailable after ANE stops");
+            // No ANE max carrier after the socket handoff; emulate the
+            // monotonic store with a read plus exact socket write.
+            uint64_t current = 0;
+            int readStatus = krw_kreadbuf(address, &current,
+                                          sizeof(current));
+            if (readStatus != KRWStatusOK) return readStatus;
+            uint64_t desired = current > value ? current : value;
+            if (desired == current) {
+                gLastError = @"";
+                return KRWStatusOK;
+            }
+            return krw_kwrite64_exact(address, desired);
         }
         NSError *error = nil;
         if (![gContext write64MaxAtAddress:address value:value
@@ -547,6 +563,9 @@ int krw_kwrite64_observed(uint64_t address, uint64_t value) {
         if ((address & 7) != 0) {
             return SetError(KRWStatusInvalidArgument,
                 @"kwrite64_observed requires an aligned qword");
+        }
+        if ([gContext supportsStableSocketCarrier]) {
+            return krw_kwrite64_exact(address, value);
         }
         if (!gContext.isBulkReadSessionActive) {
             return SetError(KRWStatusNotReady,
