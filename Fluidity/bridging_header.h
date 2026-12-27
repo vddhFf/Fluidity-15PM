@@ -41,3 +41,8 @@ void FluidityApplyGlassCleanup(BOOL removeRingShadow, BOOL removeHighlights,
                                BOOL fullBloodedGlass,
                                BOOL enableControlCenterAnimations,
                                void (^phase)(FluidityPhase phase));
+
+/// Attempts to disable thermal throttling through thermalmonitord and reports
+/// whether the RemoteCall reached a usable thermal product object.
+void FluidityApplyThermalControl(BOOL disableThermalThrottling,
+                                 void (^phase)(FluidityPhase phase));

@@ -39,7 +39,15 @@ resolved from the live kernel at runtime.
 4. Enable **开启控制中心背景下沉与按钮渐变动画** and tap
    **应用控制中心动画**. The Liquid Glass and Notification Center controls were
    removed from the app UI.
-5. A log is written to `Documents/Fluidity.log` and can be viewed from the
+5. In **温控**, toggle **解除温控限制** and tap the thermal button. This calls
+   `thermalmonitord`'s `CommonProduct` and requests the `nominal` thermal
+   simulation mode. The displayed thermal state comes from
+   `ProcessInfo.thermalState` and is refreshed by
+   `thermalStateDidChangeNotification`; the apply log records
+   `THERMAL PASS/FAIL` and the simulation value. If the process has no
+   `CommonProduct` object, the action reports a failure without changing the
+   system state.
+6. A log is written to `Documents/Fluidity.log` and can be viewed from the
    status section in the app.
 
 Fluidity resolves KASLR, initializes the kernel read/write primitive, connects
@@ -59,7 +67,9 @@ its sink through `presentationProgress`; the old `MTMaterialView` zoom/alpha
 setters were removed because they froze SpringBoard.
 The Liquid Glass cleanup and Notification Center icon-fly-in backend remains in
 the RemoteCall code, but those controls were removed from the app UI. No
-respring is required.
+respring is required. The cleanup path re-reads the live `thread_ro` before
+clearing its exception-handler pointer, so an app exit no longer leaves a
+stale handler pointing into the exited app.
 
 Settings are applied live for the current SpringBoard session. Glass layers may
 be rebuilt by SpringBoard, so re-apply after UI changes. The full-glass preset
@@ -77,6 +87,10 @@ code into replayd:
   for system recordings (sessionType 5), so a settings-only cap has no effect.
 - **iOS 18-style pull-down UI (Control Center and Notification Center):** the
   old UI classes are gone and ControlCenterUI has no style switch.
+- **Thermal control is experimental:** it depends on `thermalmonitord` exposing
+  `CommonProduct`; the app shows the request result and the current
+  `ProcessInfo` thermal state, but cannot prove that every thermal mitigation
+  was lifted.
 ## Building
 
 - Open `Fluidity.xcodeproj` in Xcode and set your development team.

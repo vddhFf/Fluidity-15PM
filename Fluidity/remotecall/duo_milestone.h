@@ -47,4 +47,13 @@ FOUNDATION_EXPORT BOOL krw_duo_apply_glass_cleanup(
     krw_log_block_t _Nullable logger,
     NSError **error);
 
+/// Applies a best-effort thermal-throttling disable to thermalmonitord through
+/// RemoteCall. The target may not expose CommonProduct on every iOS build; the
+/// result is logged and reported as a normal RemoteCall failure.
+FOUNDATION_EXPORT BOOL krw_duo_apply_thermal_control(
+    BOOL disableThermalThrottling,
+    void (^ _Nullable progress)(NSInteger stage),
+    krw_log_block_t _Nullable logger,
+    NSError **error);
+
 NS_ASSUME_NONNULL_END

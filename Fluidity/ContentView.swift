@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine
 
 struct ContentView: View {
     private enum Phase: Int {
@@ -25,9 +26,13 @@ struct ContentView: View {
     @AppStorage("notificationIconFlyInDisabled") private var disableNotificationIconFlyIn = false
     @AppStorage("fullBloodedGlass") private var fullBloodedGlass = false
     @AppStorage("controlCenterAnimations") private var enableControlCenterAnimations = true
+    @AppStorage("thermalThrottlingDisabled") private var thermalThrottlingDisabled = true
     @State private var phase: Phase = .idle
     @State private var wallpaperPhase: Phase = .idle
     @State private var glassPhase: Phase = .idle
+    @State private var thermalPhase: Phase = .idle
+    @State private var thermalStateText =
+        ContentView.thermalStateDescription(ProcessInfo.processInfo.thermalState)
     @State private var autoRunsRemaining = 0
     @State private var supported = FluidityIsSupportedDevice()
     @State private var showLog = false
@@ -44,8 +49,12 @@ struct ContentView: View {
         glassPhase != .idle && glassPhase != .done && glassPhase != .failed
     }
 
+    private var isThermalRunning: Bool {
+        thermalPhase != .idle && thermalPhase != .done && thermalPhase != .failed
+    }
+
     private var isBusy: Bool {
-        isRunning || isWallpaperRunning || isGlassRunning
+        isRunning || isWallpaperRunning || isGlassRunning || isThermalRunning
     }
 
     private var progressTitle: String {
@@ -156,6 +165,60 @@ struct ContentView: View {
             return "已应用。可修改选项后再次应用，无需重启。"
         default:
             return glassProgressTitle
+        }
+    }
+
+    private var thermalProgressTitle: String {
+        switch thermalPhase {
+        case .kaslr:
+            return "正在绕过 KASLR…"
+        case .exploit:
+            return "正在执行漏洞利用…"
+        case .find:
+            return "正在查找温控对象…"
+        case .remote, .remote2:
+            return "正在应用温控设置…"
+        case .remote3:
+            return "正在完成…"
+        default:
+            return ""
+        }
+    }
+
+    private var thermalButtonTitle: String {
+        if isThermalRunning { return thermalProgressTitle }
+        if thermalPhase == .failed { return "重试" }
+        if thermalPhase == .done { return "再次应用" }
+        return "应用温控设置"
+    }
+
+    private var thermalStatusText: String {
+        switch thermalPhase {
+        case .idle:
+            return "未应用。当前系统温控状态：\(thermalStateText)"
+        case .failed:
+            return "失败 — 可能未找到 CommonProduct 温控对象，详见日志。"
+        case .done:
+            return "已请求解除温控。当前系统温控状态：\(thermalStateText)"
+        default:
+            return thermalProgressTitle
+        }
+    }
+
+    private static func thermalStateDescription(
+        _ state: ProcessInfo.ThermalState
+    ) -> String {
+        switch state {
+        case .nominal:
+            return "正常"
+        case .fair:
+            return "轻微升温"
+        case .serious:
+            return "严重升温"
+        case .critical:
+            return "危急"
+        @unknown default:
+            return "未知"
         }
     }
 
@@ -314,11 +377,47 @@ struct ContentView: View {
             } footer: {
                 Text("通过 RemoteCall 实时调整 SpringBoard 的控制中心动画：\n• 开启：恢复控制中心下拉时的背景下沉与按钮渐变动画。\n• 仅保留控制中心动画入口；液态玻璃与通知中心设置按钮已移除。\n重启或 SpringBoard 重建图层后，可能需要重新应用。")
             }
+
+            Section {
+                Toggle("解除温控限制", isOn: $thermalThrottlingDisabled)
+                    .disabled(isBusy)
+
+                Button(action: runThermalControl) {
+                    HStack(spacing: 8) {
+                        if isThermalRunning {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                        }
+                        Text(thermalButtonTitle)
+                            .fontWeight(.semibold)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(isBusy || !supported)
+
+                if thermalPhase != .idle {
+                    statusView(thermalPhase, thermalStatusText)
+                    Button {
+                        showLog = true
+                    } label: {
+                        Label("查看日志", systemImage: "doc.text.magnifyingglass")
+                    }
+                }
+            } header: {
+                Text("温控")
+            } footer: {
+                Text("尝试通过 RemoteCall 让 thermalmonitord 的 CommonProduct 进入 nominal 温控模拟模式。当前系统温控状态来自 ProcessInfo，解除是否真正生效请以日志中的 THERMAL PASS/FAIL 与 simulation 值为准；若设备没有该对象会显示失败。")
+            }
         }
         .navigationTitle("Fluidity")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             supported = FluidityIsSupportedDevice()
+            thermalStateText = Self.thermalStateDescription(
+                ProcessInfo.processInfo.thermalState)
             applyArgumentOverrides()
             if CommandLine.arguments.contains("--auto-run") {
                 // Give the first frame a moment to render before starting.
@@ -326,6 +425,13 @@ struct ContentView: View {
                     runAnimationSpeed()
                 }
             }
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: ProcessInfo.thermalStateDidChangeNotification)
+        ) { _ in
+            thermalStateText = Self.thermalStateDescription(
+                ProcessInfo.processInfo.thermalState)
         }
         .sheet(isPresented: $showLog) {
             LogView()
@@ -407,6 +513,9 @@ struct ContentView: View {
         if let text = value(after: "--cc-animations=") {
             enableControlCenterAnimations = (text as NSString).boolValue
         }
+        if let text = value(after: "--thermal=") {
+            thermalThrottlingDisabled = (text as NSString).boolValue
+        }
     }
 
     private func finishPhase(_ newPhase: FluidityPhase) {
@@ -475,6 +584,26 @@ struct ContentView: View {
                                   enableControlCenterAnimations) { newPhase in
             DispatchQueue.main.async {
                 finishGlassPhase(newPhase)
+            }
+        }
+    }
+
+    private func finishThermalPhase(_ newPhase: FluidityPhase) {
+        guard let mapped = Phase(rawValue: Int(newPhase.rawValue)) else { return }
+        thermalPhase = mapped
+        if mapped == .failed || mapped == .done {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+    }
+
+    private func runThermalControl() {
+        guard !isBusy, supported else { return }
+        thermalPhase = .kaslr
+        showLog = false
+        UIApplication.shared.isIdleTimerDisabled = true
+        FluidityApplyThermalControl(thermalThrottlingDisabled) { newPhase in
+            DispatchQueue.main.async {
+                finishThermalPhase(newPhase)
             }
         }
     }

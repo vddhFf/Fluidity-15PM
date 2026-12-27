@@ -12,6 +12,7 @@
 #import <pthread.h>
 #import <stdarg.h>
 #import <stdio.h>
+#import <string.h>
 #import <stdatomic.h>
 #import <sys/proc.h>
 #import <sys/sysctl.h>
@@ -2266,6 +2267,10 @@ typedef struct {
     BOOL enableControlCenterAnimations;
 } RCDuoGlassCleanupOptions;
 
+typedef struct {
+    BOOL disableThermalThrottling;
+} RCDuoThermalOptions;
+
 static double RCDuoClampAnimSpeed(double value) {
     if (value != value || value <= 0.0) return 1.0;
     if (value < 0.15) return 0.15;
@@ -2822,6 +2827,53 @@ static BOOL RCDuoSetTargetEnvironment(
     return YES;
 }
 
+static NSString *RCDuoReadTargetCString(
+    RCDuoPACSigner *signer, uint64_t targetThread,
+    uint64_t targetOriginalOptions, mach_port_t exceptionPort,
+    RCDuoExceptionMessage *pending, BOOL *pendingActive,
+    uint64_t cString, krw_log_block_t logger) {
+    if (!cString) return nil;
+    uint64_t objcMsgSend = (uint64_t)(uintptr_t)dlsym(
+        RTLD_DEFAULT, "objc_msgSend");
+    uint64_t stringClass = RCDuoClass(signer, "NSString");
+    uint64_t stringWithUTF8 = RCDuoSelector(
+        signer, "stringWithUTF8String:");
+    uint64_t lengthSelector = RCDuoSelector(signer, "length");
+    uint64_t charSelector = RCDuoSelector(
+        signer, "characterAtIndex:");
+    if (!objcMsgSend || !stringClass || !stringWithUTF8 ||
+        !lengthSelector || !charSelector) return nil;
+    uint64_t string = 0;
+    uint64_t stringArgs[3] = {stringClass, stringWithUTF8, cString};
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, objcMsgSend, stringArgs, 3, NULL, 0,
+            &string, logger, NULL, @"cc-dlerror-string") || !string) {
+        return nil;
+    }
+    uint64_t length = 0;
+    uint64_t lengthArgs[2] = {string, lengthSelector};
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, objcMsgSend, lengthArgs, 2, NULL, 0,
+            &length, logger, NULL, @"cc-dlerror-length") || length > 256) {
+        length = length > 256 ? 256 : 0;
+    }
+    NSMutableString *result = [NSMutableString string];
+    for (uint64_t index = 0; index < length; ++index) {
+        uint64_t character = 0;
+        uint64_t charArgs[3] = {string, charSelector, index};
+        if (!RCDuoRemoteDispatch(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, objcMsgSend, charArgs, 3, NULL, 0,
+                &character, logger, NULL, @"cc-dlerror-char")) {
+            break;
+        }
+        [result appendFormat:@"%C", (unichar)character];
+    }
+    return result;
+}
+
 static BOOL RCDuoLoadAnimationDylib(
     RCDuoPACSigner *signer, uint64_t targetThread,
     uint64_t targetOriginalOptions, mach_port_t exceptionPort,
@@ -3153,23 +3205,30 @@ static BOOL RCDuoApplyWallpaperZoom(
         options->enabled ? 1 : 0, zoomScale, targetClass2, oldImp2,
         sourceImp);
     NSError *dylibError = nil;
-    BOOL dylibLoaded = RCDuoLoadAnimationDylib(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, mallocFn, setjmpFn, @"SBAnim.dylib",
-            @"SB_DYLIB", logger, &dylibError);
-    if (!dylibLoaded) {
-        RCLog(logger, @"RC DUO WALLPAPER_ZOOM dylib load failed error=%@",
-              dylibError.localizedDescription);
-    } else {
-        NSError *envError = nil;
-        if (!RCDuoSetTargetEnvironment(
+    BOOL dylibLoaded = NO;
+    if (options->ios18AppAnimation) {
+        dylibLoaded = RCDuoLoadAnimationDylib(
                 signer, targetThread, targetOriginalOptions, exceptionPort,
-                pending, pendingActive, mallocFn, setjmpFn,
-                "RCDUO_SB_GENIE_DISABLED",
-                options->ios18AppAnimation ? "1" : "0", logger, &envError)) {
-            RCLog(logger, @"RC DUO WALLPAPER_ZOOM env failed error=%@",
-                  envError.localizedDescription);
+                pending, pendingActive, mallocFn, setjmpFn, @"SBAnim.dylib",
+                @"SB_DYLIB", logger, &dylibError);
+        if (!dylibLoaded) {
+            RCLog(logger, @"RC DUO WALLPAPER_ZOOM dylib load failed error=%@",
+                  dylibError.localizedDescription);
+        } else {
+            NSError *envError = nil;
+            if (!RCDuoSetTargetEnvironment(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, mallocFn, setjmpFn,
+                    "RCDUO_SB_GENIE_DISABLED",
+                    options->ios18AppAnimation ? "1" : "0", logger,
+                    &envError)) {
+                RCLog(logger, @"RC DUO WALLPAPER_ZOOM env failed error=%@",
+                      envError.localizedDescription);
+            }
         }
+    } else {
+        RCLog(logger,
+              @"RC DUO WALLPAPER_ZOOM dylib skipped ios18_animation=0");
     }
     RCLog(logger,
         @"RC DUO WALLPAPER_ZOOM ios18_animation=%d dylib_loaded=%d",
@@ -3455,8 +3514,39 @@ static BOOL RCDuoLoadAnimationDylib(
             signer, targetThread, targetOriginalOptions, exceptionPort,
             pending, pendingActive, dlopenFn, dlopenArgs, 2, NULL, 0,
             &handle, logger, error, @"cc-dylib-dlopen") || !handle) {
-        RCLog(logger, @"RC DUO %@ FAIL error=dlopen handle=0x%016llx",
-              logTag, handle);
+        NSString *detail = nil;
+        uint64_t dlerrorFn = (uint64_t)(uintptr_t)dlsym(
+            RTLD_DEFAULT, "dlerror");
+        uint64_t errorString = 0;
+        if (dlerrorFn &&
+            RCDuoRemoteDispatch(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, dlerrorFn, NULL, 0, NULL, 0,
+                &errorString, logger, NULL, @"cc-dylib-dlerror")) {
+            detail = RCDuoReadTargetCString(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, errorString, logger);
+        }
+        uint64_t controlHandle = 0;
+        static const char *const controlPath = "/usr/lib/libobjc.A.dylib";
+        if (buffer && strlen(controlPath) + 1 <= pathLength) {
+            NSError *controlWriteError = nil;
+            if (RCDuoWriteTargetBytes(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, setjmpFn, buffer, controlPath,
+                    strlen(controlPath) + 1, logger, &controlWriteError,
+                    @"cc-dylib-control-path")) {
+                uint64_t controlArgs[2] = {buffer, RTLD_NOW};
+                (void)RCDuoRemoteDispatch(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, dlopenFn, controlArgs, 2, NULL, 0,
+                    &controlHandle, logger, NULL, @"cc-dylib-control-dlopen");
+            }
+        }
+        RCLog(logger,
+              @"RC DUO %@ FAIL error=dlopen handle=0x%016llx control=0x%016llx detail=%@",
+              logTag, handle, controlHandle,
+              detail.length ? detail : @"(unavailable)");
         return NO;
     }
     RCLog(logger, @"RC DUO %@ PASS path=%@ handle=0x%016llx", logTag,
@@ -4369,6 +4459,262 @@ static BOOL RCDuoApplyGlassCleanup(
     return YES;
 }
 
+static BOOL RCDuoApplyThermalControl(
+    RCDuoPACSigner *signer, uint64_t targetThread,
+    uint64_t targetOriginalOptions, mach_port_t exceptionPort,
+    RCDuoExceptionMessage *pending, BOOL *pendingActive,
+    const RCDuoThermalOptions *options, void (^progress)(NSInteger),
+    krw_log_block_t logger, NSError **error) {
+    if (!options->disableThermalThrottling) {
+        RCLog(logger, @"RC DUO THERMAL skipped disable=0");
+        return YES;
+    }
+    uint64_t objcMsgSend = (uint64_t)(uintptr_t)dlsym(
+        RTLD_DEFAULT, "objc_msgSend");
+    uint64_t objcGetClass = (uint64_t)(uintptr_t)dlsym(
+        RTLD_DEFAULT, "objc_getClass");
+    uint64_t selRegisterName = (uint64_t)(uintptr_t)dlsym(
+        RTLD_DEFAULT, "sel_registerName");
+    uint64_t mallocFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "malloc");
+    uint64_t setjmpFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "setjmp");
+    if (!setjmpFn) setjmpFn = (uint64_t)(uintptr_t)dlsym(
+        RTLD_DEFAULT, "_setjmp");
+    if (!objcMsgSend || !objcGetClass || !selRegisterName ||
+        !mallocFn || !setjmpFn) {
+        if (error) *error = RCError(250,
+            @"thermal remote call targets were unavailable");
+        return NO;
+    }
+
+    enum {
+        kThermalClassOffset = 0,
+        kThermalSharedOffset = 16,
+        kThermalCommonOffset = 32,
+        kThermalDefaultOffset = 48,
+        kThermalPutOffset = 64,
+        kThermalNSStringOffset = 104,
+        kThermalStringOffset = 120,
+        kThermalNominalOffset = 144,
+        kThermalRespondsOffset = 152,
+        kThermalSimulationOffset = 176,
+        kThermalBufferSize = 256,
+    };
+    uint8_t bytes[kThermalBufferSize] = {0};
+    memcpy(bytes + kThermalClassOffset, "CommonProduct", 14);
+    memcpy(bytes + kThermalSharedOffset, "sharedInstance", 15);
+    memcpy(bytes + kThermalCommonOffset, "commonProduct", 14);
+    memcpy(bytes + kThermalDefaultOffset, "defaultProduct", 15);
+    memcpy(bytes + kThermalPutOffset,
+           "putDeviceInThermalSimulationMode:", 34);
+    memcpy(bytes + kThermalNSStringOffset, "NSString", 9);
+    memcpy(bytes + kThermalStringOffset, "stringWithUTF8String:", 21);
+    memcpy(bytes + kThermalNominalOffset, "nominal", 8);
+    memcpy(bytes + kThermalRespondsOffset, "respondsToSelector:", 20);
+    memcpy(bytes + kThermalSimulationOffset,
+           "isThermalSimulationModeEnabled", 31);
+
+    uint64_t buffer = 0;
+    uint64_t mallocArgs[1] = { kThermalBufferSize };
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, mallocFn, mallocArgs, 1, NULL, 0,
+            &buffer, logger, error, @"thermal-buffer") || !buffer) {
+        return NO;
+    }
+    if (!RCDuoWriteTargetBytes(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, setjmpFn, buffer, bytes,
+            sizeof(bytes), logger, error, @"thermal-strings")) {
+        return NO;
+    }
+
+    uint64_t productClass = 0;
+    uint64_t classArgs[1] = { buffer + kThermalClassOffset };
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, objcGetClass, classArgs, 1, NULL, 0,
+            &productClass, logger, error, @"thermal-class") ||
+        !productClass) {
+        RCLog(logger, @"RC DUO THERMAL FAIL class=0");
+        if (error && !*error) *error = RCError(251,
+            @"thermalmonitord did not expose CommonProduct");
+        return NO;
+    }
+
+    uint64_t selectorShared = 0, selectorCommon = 0, selectorDefault = 0;
+    uint64_t selectorPut = 0, selectorNSString = 0, selectorString = 0;
+    uint64_t selectorResponds = 0, selectorSimulation = 0;
+    uint64_t selectorArgs[1];
+    selectorArgs[0] = buffer + kThermalSharedOffset;
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterName, selectorArgs, 1,
+            NULL, 0, &selectorShared, logger, error,
+            @"thermal-sel-shared")) return NO;
+    selectorArgs[0] = buffer + kThermalCommonOffset;
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterName, selectorArgs, 1,
+            NULL, 0, &selectorCommon, logger, error,
+            @"thermal-sel-common")) return NO;
+    selectorArgs[0] = buffer + kThermalDefaultOffset;
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterName, selectorArgs, 1,
+            NULL, 0, &selectorDefault, logger, error,
+            @"thermal-sel-default")) return NO;
+    selectorArgs[0] = buffer + kThermalPutOffset;
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterName, selectorArgs, 1,
+            NULL, 0, &selectorPut, logger, error,
+            @"thermal-sel-put")) return NO;
+    selectorArgs[0] = buffer + kThermalNSStringOffset;
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, objcGetClass, selectorArgs, 1,
+            NULL, 0, &selectorNSString, logger, error,
+            @"thermal-class-nsstring") || !selectorNSString) return NO;
+    selectorArgs[0] = buffer + kThermalStringOffset;
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterName, selectorArgs, 1,
+            NULL, 0, &selectorString, logger, error,
+            @"thermal-sel-string")) return NO;
+    selectorArgs[0] = buffer + kThermalRespondsOffset;
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterName, selectorArgs, 1,
+            NULL, 0, &selectorResponds, logger, error,
+            @"thermal-sel-responds")) return NO;
+    selectorArgs[0] = buffer + kThermalSimulationOffset;
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterName, selectorArgs, 1,
+            NULL, 0, &selectorSimulation, logger, error,
+            @"thermal-sel-simulation")) return NO;
+
+    uint64_t product = 0;
+    uint64_t sharedArgs[3] = { productClass, selectorResponds, selectorShared };
+    uint64_t responds = 0;
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, objcMsgSend, sharedArgs, 3, NULL, 0,
+            &responds, logger, error, @"thermal-responds-shared")) return NO;
+    if (responds & 0xff) {
+        uint64_t messageArgs[2] = { productClass, selectorShared };
+        if (!RCDuoRemoteDispatch(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, objcMsgSend, messageArgs, 2,
+                NULL, 0, &product, logger, error,
+                @"thermal-shared")) return NO;
+    }
+    if (!product) {
+        uint64_t commonArgs[3] = {
+            productClass, selectorResponds, selectorCommon };
+        if (!RCDuoRemoteDispatch(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, objcMsgSend, commonArgs, 3, NULL, 0,
+                &responds, logger, error,
+                @"thermal-responds-common")) return NO;
+        if (responds & 0xff) {
+            uint64_t messageArgs[2] = { productClass, selectorCommon };
+            if (!RCDuoRemoteDispatch(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, objcMsgSend, messageArgs, 2,
+                    NULL, 0, &product, logger, error,
+                    @"thermal-common")) return NO;
+        }
+    }
+    if (!product) {
+        uint64_t defaultArgs[3] = {
+            productClass, selectorResponds, selectorDefault };
+        if (!RCDuoRemoteDispatch(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, objcMsgSend, defaultArgs, 3, NULL, 0,
+                &responds, logger, error,
+                @"thermal-responds-default")) return NO;
+        if (responds & 0xff) {
+            uint64_t messageArgs[2] = { productClass, selectorDefault };
+            if (!RCDuoRemoteDispatch(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, objcMsgSend, messageArgs, 2,
+                    NULL, 0, &product, logger, error,
+                    @"thermal-default")) return NO;
+        }
+    }
+    if (!product) {
+        RCLog(logger, @"RC DUO THERMAL FAIL class=0x%016llx instance=0",
+              productClass);
+        if (error && !*error) *error = RCError(252,
+            @"CommonProduct had no shared instance");
+        return NO;
+    }
+
+    uint64_t nominalString = 0;
+    uint64_t stringArgs[3] = {
+        selectorNSString, selectorString, buffer + kThermalNominalOffset };
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, objcMsgSend, stringArgs, 3, NULL, 0,
+            &nominalString, logger, error, @"thermal-nominal") ||
+        !nominalString) {
+        RCLog(logger, @"RC DUO THERMAL FAIL class=0x%016llx instance=0x%016llx string=0",
+              productClass, product);
+        if (error && !*error) *error = RCError(253,
+            @"could not create the nominal thermal string");
+        return NO;
+    }
+
+    uint64_t respondsPut = 0;
+    uint64_t putRespondsArgs[3] = {
+        product, selectorResponds, selectorPut };
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, objcMsgSend, putRespondsArgs, 3, NULL, 0,
+            &respondsPut, logger, error, @"thermal-responds-put") ||
+        !(respondsPut & 0xff)) {
+        RCLog(logger, @"RC DUO THERMAL FAIL class=0x%016llx instance=0x%016llx put_responds=%llu",
+              productClass, product, respondsPut);
+        if (error && !*error) *error = RCError(254,
+            @"CommonProduct did not respond to putDeviceInThermalSimulationMode:");
+        return NO;
+    }
+
+    uint64_t putResult = 0;
+    uint64_t putArgs[3] = { product, selectorPut, nominalString };
+    if (!RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, objcMsgSend, putArgs, 3, NULL, 0,
+            &putResult, logger, error, @"thermal-put")) {
+        return NO;
+    }
+
+    uint64_t simulation = UINT64_MAX;
+    uint64_t simResponds = 0;
+    uint64_t simRespondsArgs[3] = {
+        product, selectorResponds, selectorSimulation };
+    if (RCDuoRemoteDispatch(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, objcMsgSend, simRespondsArgs, 3, NULL, 0,
+            &simResponds, logger, NULL, @"thermal-responds-simulation") &&
+        (simResponds & 0xff)) {
+        uint64_t simArgs[2] = { product, selectorSimulation };
+        uint64_t simValue = 0;
+        if (RCDuoRemoteDispatch(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, objcMsgSend, simArgs, 2, NULL, 0,
+                &simValue, logger, NULL, @"thermal-simulation")) {
+            simulation = simValue;
+        }
+    }
+    RCLog(logger,
+        @"RC DUO THERMAL PASS class=0x%016llx instance=0x%016llx put=0x%016llx simulation=%llu",
+        productClass, product, putResult, simulation);
+    if (progress) progress(3);
+    return YES;
+}
+
 static BOOL RCDuoEnableNoPtrauthThreadState(
     uint64_t targetThread, uint64_t originalMachineFlagsWord,
     krw_log_block_t logger, NSError **error) {
@@ -4400,18 +4746,21 @@ static BOOL RCDuoEnableNoPtrauthThreadState(
 static BOOL RCRunDuoRemoteCall(const RCDuoAnimSpeedOptions *animOptions,
                                const RCDuoWallpaperZoomOptions *wallpaperZoomOptions,
                                const RCDuoGlassCleanupOptions *glassOptions,
+                               const RCDuoThermalOptions *thermalOptions,
+                               const char *requestedTargetName,
                                void (^progress)(NSInteger),
                                krw_log_block_t logger, NSError **error) {
-    static const char *const requestedTargetName = "SpringBoard";
     NSUInteger actionCount = (animOptions ? 1 : 0) +
-        (wallpaperZoomOptions ? 1 : 0) + (glassOptions ? 1 : 0);
+        (wallpaperZoomOptions ? 1 : 0) + (glassOptions ? 1 : 0) +
+        (thermalOptions ? 1 : 0);
     if (actionCount != 1) {
         if (error) *error = RCError(202,
             @"Duo RemoteCall requires exactly one action");
         return NO;
     }
     NSString *actionName = animOptions ? @"animation-settings" :
-        (wallpaperZoomOptions ? @"wallpaper-zoom" : @"glass-cleanup");
+        (wallpaperZoomOptions ? @"wallpaper-zoom" :
+         (glassOptions ? @"glass-cleanup" : @"thermal-control"));
     if (!krw_duo_remotecall_milestone_is_supported()) {
         if (error) *error = RCError(1,
             @"RemoteCall milestone requires an exact supported x1 build");
@@ -4487,6 +4836,7 @@ static BOOL RCRunDuoRemoteCall(const RCDuoAnimSpeedOptions *animOptions,
     BOOL returnExceptionReceived = NO, returnExceptionReplied = NO;
     BOOL targetParked = NO;
     BOOL postTargetQuiesced = NO;
+    BOOL handlerCleared = NO;
     BOOL targetNoPtrauthEnabled = NO;
     RCDuoPACSigner pacSigner;
     RCInitializePACSigner(&pacSigner);
@@ -5017,6 +5367,11 @@ static BOOL RCRunDuoRemoteCall(const RCDuoAnimSpeedOptions *animOptions,
                 &pacSigner, targetThread, targetOriginalOptions,
                 exceptionPort, &returnException, &pendingActive,
                 wallpaperZoomOptions, progress, logger, &operationError);
+        } else if (thermalOptions) {
+            actionPassed = RCDuoApplyThermalControl(
+                &pacSigner, targetThread, targetOriginalOptions,
+                exceptionPort, &returnException, &pendingActive,
+                thermalOptions, progress, logger, &operationError);
         } else {
             actionPassed = RCDuoApplyGlassCleanup(
                 &pacSigner, targetThread, targetOriginalOptions,
@@ -5181,9 +5536,52 @@ cleanup:
     }
 
     // thread_set_exception_ports may replace and retire the captured threads_ro
-    // allocation.  Never write targetTro+exc_actions after helper completion;
-    // retain the live receive right until reboot instead.
-    if (actionsMayBeInstalled) {
+    // allocation.  Never write the old targetTro+exc_actions after helper
+    // completion.  Re-read the live thread_ro instead: if it still points at
+    // our action, clear it and release the receive right.  Leaving a dead
+    // exception port behind makes SpringBoard fault when this app exits.
+    if (actionsMayBeInstalled && !targetParked && postTargetQuiesced) {
+        uint64_t currentTro = 0, currentOwner = 0, currentTask = 0;
+        uint64_t currentActions = 0;
+        NSError *clearError = nil;
+        BOOL snapshotOK =
+            RCReadPointer(targetThread + o->thread_t_tro, &currentTro,
+                          &clearError, @"cleanup current thread_ro") &&
+            currentTro &&
+            RCReadPointer(currentTro + o->thread_ro_owner, &currentOwner,
+                          &clearError, @"cleanup current owner") &&
+            RCReadPointer(currentTro + o->thread_ro_task, &currentTask,
+                          &clearError, @"cleanup current task") &&
+            currentOwner == targetThread && currentTask == targetTask &&
+            RCRead64(currentTro + o->thread_ro_exc_actions, &currentActions,
+                     &clearError, @"cleanup current actions");
+        if (snapshotOK) {
+            if (currentActions == 0 ||
+                currentActions == originalActionsPointer) {
+                handlerCleared = YES;
+                RCLog(logger,
+                    @"RC DUO CLEANUP handler_cleared=1 current_actions=0x%016llx already_original=1",
+                    currentActions);
+            } else if (RCWrite64(currentTro + o->thread_ro_exc_actions, 0,
+                                 &clearError,
+                                 @"cleanup clear exception handler")) {
+                handlerCleared = YES;
+                RCLog(logger,
+                    @"RC DUO CLEANUP handler_cleared=1 current_actions=0x%016llx cleared=1",
+                    currentActions);
+            } else {
+                RCLog(logger,
+                    @"RC DUO CLEANUP handler_clear_failed=1 current_actions=0x%016llx error=%@",
+                    currentActions,
+                    clearError.localizedDescription ?: @"unknown");
+            }
+        } else {
+            RCLog(logger,
+                @"RC DUO CLEANUP handler_clear_failed=1 reason=current-thread-ro error=%@",
+                clearError.localizedDescription ?: @"unknown");
+        }
+    }
+    if (actionsMayBeInstalled && !handlerCleared) {
         RCLog(logger,
               @"RC DUO CLEANUP target_handler_retained=1 reason=threads-ro-rotated reboot_required=1");
     }
@@ -5269,7 +5667,7 @@ cleanup:
                   @"RC DUO CLEANUP pac_signer_quarantined=1 reboot_required=1");
         }
     }
-    if (!actionsMayBeInstalled) RCDestroyPort(exceptionPort);
+    if (!actionsMayBeInstalled || handlerCleared) RCDestroyPort(exceptionPort);
     if (!success && error) {
         *error = operationError ?: RCError(99, @"Duo RemoteCall failed");
     }
@@ -5289,7 +5687,8 @@ BOOL krw_duo_apply_animation_speed(
         .closeSpeed = closeSpeed,
         .syncHome = syncHome,
     };
-    return RCRunDuoRemoteCall(&options, NULL, NULL, progress, logger, error);
+    return RCRunDuoRemoteCall(&options, NULL, NULL, NULL, "SpringBoard",
+                              progress, logger, error);
 }
 
 BOOL krw_duo_apply_wallpaper_zoom(
@@ -5299,7 +5698,8 @@ BOOL krw_duo_apply_wallpaper_zoom(
         .enabled = enabled,
         .ios18AppAnimation = ios18AppAnimation,
     };
-    return RCRunDuoRemoteCall(NULL, &options, NULL, progress, logger, error);
+    return RCRunDuoRemoteCall(NULL, &options, NULL, NULL, "SpringBoard",
+                              progress, logger, error);
 }
 
 BOOL krw_duo_apply_glass_cleanup(
@@ -5314,5 +5714,16 @@ BOOL krw_duo_apply_glass_cleanup(
         .fullBloodedGlass = fullBloodedGlass,
         .enableControlCenterAnimations = enableControlCenterAnimations,
     };
-    return RCRunDuoRemoteCall(NULL, NULL, &options, progress, logger, error);
+    return RCRunDuoRemoteCall(NULL, NULL, &options, NULL, "SpringBoard",
+                              progress, logger, error);
+}
+
+BOOL krw_duo_apply_thermal_control(
+    BOOL disableThermalThrottling,
+    void (^progress)(NSInteger), krw_log_block_t logger, NSError **error) {
+    RCDuoThermalOptions options = {
+        .disableThermalThrottling = disableThermalThrottling,
+    };
+    return RCRunDuoRemoteCall(NULL, NULL, NULL, &options, "thermalmonitord",
+                              progress, logger, error);
 }

@@ -146,6 +146,39 @@ static BOOL RunGlassCleanup(BOOL removeRingShadow, BOOL removeHighlights,
     return passed;
 }
 
+static BOOL RunThermalControl(BOOL disableThermalThrottling,
+                              void (^report)(FluidityPhase))
+{
+    RCDuoWorkerIOPrepareLocalToken();
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        RCDuoWorkerIOServer();
+    });
+
+    RCDuoWorkerIO io = {.fd = -1};
+    NSError *error = nil;
+    BOOL connected = RCDuoWorkerIOConnect(&io, NULL, &error);
+    BOOL attached = connected && krw_duo_attach_worker_io(&io, &error);
+    BOOL passed = attached && krw_duo_apply_thermal_control(
+        disableThermalThrottling,
+        ^(NSInteger stage) {
+            ReportRemoteCallStage(report, stage);
+        }, ^(NSString *line) {
+            FluidityLog(line);
+        }, &error);
+
+    if (attached) krw_duo_detach_worker_io();
+    if (io.fd >= 0 && !krw_duo_worker_io_quarantined()) {
+        RCDuoWorkerIOQuiesce(&io, NULL);
+        RCDuoWorkerIOClose(&io);
+    }
+    if (!passed) {
+        FluidityLog([NSString stringWithFormat:
+            @"thermal control failed: %@",
+            error.localizedDescription ?: @"unknown error"]);
+    }
+    return passed;
+}
+
 void FluidityApplyAnimationSpeed(BOOL enabled, double openSpeed,
                                  double closeSpeed, BOOL syncHome,
                                  void (^phase)(FluidityPhase))
@@ -270,6 +303,45 @@ void FluidityApplyGlassCleanup(BOOL removeRingShadow, BOOL removeHighlights,
                                       disableNotificationIconFlyIn,
                                       fullBloodedGlass,
                                       enableControlCenterAnimations, report);
+        report(passed ? FluidityPhaseDone : FluidityPhaseFailed);
+    });
+}
+
+void FluidityApplyThermalControl(BOOL disableThermalThrottling,
+                                 void (^phase)(FluidityPhase))
+{
+    void (^report)(FluidityPhase) = [phase copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (!FluidityIsSupportedDevice()) {
+            FluidityLog(@"unsupported device or build");
+            report(FluidityPhaseFailed);
+            return;
+        }
+
+        FluidityLog([NSString stringWithFormat:
+            @"requested thermal control disabled=%d",
+            disableThermalThrottling ? 1 : 0]);
+        report(FluidityPhaseKASLR);
+        int status = krw_init(^(NSString *line) {
+            FluidityLog(line);
+            if ([line containsString:@"KASLR RESOLVED"] ||
+                [line containsString:@"KASLR CACHE HIT"]) {
+                report(FluidityPhaseExploit);
+            }
+        });
+        if (status != KRWStatusOK) {
+            FluidityLog([NSString stringWithFormat:@"krw_init failed: %@",
+                krw_last_error()]);
+            report(FluidityPhaseFailed);
+            return;
+        }
+
+        KRWInfo info = krw_info();
+        FluidityLog([NSString stringWithFormat:
+            @"krw ready slide=%#llx base=%#llx",
+            info.kernelSlide, info.kernelBase]);
+
+        BOOL passed = RunThermalControl(disableThermalThrottling, report);
         report(passed ? FluidityPhaseDone : FluidityPhaseFailed);
     });
 }
