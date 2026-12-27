@@ -100,15 +100,16 @@ jobs:
 
           - SpringBoard app open/close animation speed controls
           - App open/close wallpaper zoom toggle (1.20x legacy restore, 1.00x current default; dual icon/home zoom modifier override)
-          - Thermal-throttle control: requests thermalmonitord CommonProduct nominal simulation and shows the live ProcessInfo thermal state
+          - Thermal state display only; thermalmonitord injection is disabled for stability
           - App-exit respring fix: clears the retained target exception handler after re-reading the live thread_ro
+          - Kernel R/W RemoteCall path restored to SpringBoard-only after the v1.0.23/24 thermal-target regression
           - Removed the iOS 18 app animation and Control Center animation controls and bundled animation dylibs
           - Simplified Chinese app interface
 
           Known limitations on iOS 27:
           - No 1080p system screen-recording cap (replayd bypasses the limiter for system recordings)
           - No iOS 18-style Control Center/Notification Center pull-down UI (legacy classes removed)
-          - Thermal control depends on thermalmonitord exposing CommonProduct; failures are logged and do not change the system state
+          - Thermal injection is disabled; the previous thermalmonitord target could cause kernel panics. ProcessInfo thermal state remains display-only
 
           The IPA is unsigned. Install it with your existing signing or sideloading tool.
           Changes apply live to SpringBoard for the current boot; re-apply after a reboot.

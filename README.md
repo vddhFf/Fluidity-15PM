@@ -32,14 +32,10 @@ resolved from the live kernel at runtime.
 3. In **壁纸缩放**, toggle **打开/关闭应用时启用壁纸缩放**, then tap
    **应用壁纸缩放**. This restores the legacy `1.20x` transition zoom
    (disabled uses the current `1.00x` default).
-4. In **温控**, toggle **解除温控限制** and tap the thermal button. This calls
-   `thermalmonitord`'s `CommonProduct` and requests the `nominal` thermal
-   simulation mode. The displayed thermal state comes from
-   `ProcessInfo.thermalState` and is refreshed by
-   `thermalStateDidChangeNotification`; the apply log records
-   `THERMAL PASS/FAIL` and the simulation value. If the process has no
-   `CommonProduct` object, the action reports a failure without changing the
-   system state.
+4. **温控** is disabled in this build. The previous implementation injected into
+   `thermalmonitord`; on iOS 27 that target could leave the kernel R/W session
+   unstable and cause a panic. The app now only displays the
+   `ProcessInfo.thermalState` value.
 5. A log is written to `Documents/Fluidity.log` and can be viewed from the
    status section in the app.
 
@@ -70,10 +66,9 @@ code into replayd:
   for system recordings (sessionType 5), so a settings-only cap has no effect.
 - **iOS 18-style pull-down UI (Control Center and Notification Center):** the
   old UI classes are gone and ControlCenterUI has no style switch.
-- **Thermal control is experimental:** it depends on `thermalmonitord` exposing
-  `CommonProduct`; the app shows the request result and the current
-  `ProcessInfo` thermal state, but cannot prove that every thermal mitigation
-  was lifted.
+- **Thermal control is disabled:** injecting into `thermalmonitord` caused
+  kernel panics on 24A446. The app keeps the ProcessInfo thermal state as a
+  display-only value and no longer sends RemoteCall to that target.
 ## Building
 
 - Open `Fluidity.xcodeproj` in Xcode and set your development team.

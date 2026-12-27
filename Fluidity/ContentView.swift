@@ -292,8 +292,8 @@ struct ContentView: View {
             }
 
             Section {
-                Toggle("解除温控限制", isOn: $thermalThrottlingDisabled)
-                    .disabled(isBusy)
+                Toggle("解除温控限制（已停用）", isOn: $thermalThrottlingDisabled)
+                    .disabled(true)
 
                 Button(action: runThermalControl) {
                     HStack(spacing: 8) {
@@ -302,14 +302,14 @@ struct ContentView: View {
                                 .controlSize(.small)
                                 .tint(.white)
                         }
-                        Text(thermalButtonTitle)
+                        Text("温控注入已停用")
                             .fontWeight(.semibold)
                     }
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(isBusy || !supported)
+                .disabled(true)
 
                 if thermalPhase != .idle {
                     statusView(thermalPhase, thermalStatusText)
@@ -322,7 +322,7 @@ struct ContentView: View {
             } header: {
                 Text("温控")
             } footer: {
-                Text("尝试通过 RemoteCall 让 thermalmonitord 的 CommonProduct 进入 nominal 温控模拟模式。当前系统温控状态来自 ProcessInfo，解除是否真正生效请以日志中的 THERMAL PASS/FAIL 与 simulation 值为准；若设备没有该对象会显示失败。")
+                Text("为避免 iOS 27 上对 thermalmonitord 注入触发内核恐慌，当前版本已停用温控注入。系统温控状态仍来自 ProcessInfo，仅用于显示。")
             }
         }
         .navigationTitle("Fluidity")

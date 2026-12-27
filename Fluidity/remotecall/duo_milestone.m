@@ -856,7 +856,8 @@ static BOOL RCResolveProcByNameInPIDHash(const char *wanted, uint64_t slide,
 static BOOL RCResolveProcByName(const char *wanted, uint64_t slide,
                                 uint64_t *procOut, pid_t *pidOut,
                                 NSError **error) {
-    if (wanted && KRWDuoSystemValueEquals("hw.machine", "iPhone16,2") &&
+    if (wanted && strcmp(wanted, "SpringBoard") == 0 &&
+        KRWDuoSystemValueEquals("hw.machine", "iPhone16,2") &&
         KRWDuoSystemValueEquals("kern.osversion", "24A446")) {
         return RCResolveProcByNameInPIDHash(wanted, slide, procOut,
                                             pidOut, error);
@@ -4801,6 +4802,12 @@ static BOOL RCRunDuoRemoteCall(const RCDuoAnimSpeedOptions *animOptions,
     NSString *actionName = animOptions ? @"animation-settings" :
         (wallpaperZoomOptions ? @"wallpaper-zoom" :
          (glassOptions ? @"glass-cleanup" : @"thermal-control"));
+    if (thermalOptions) {
+        if (error) *error = RCError(260,
+            @"thermalmonitord injection is disabled for stability; "
+            @"use v1.0.22-style SpringBoard-only RemoteCall");
+        return NO;
+    }
     if (!krw_duo_remotecall_milestone_is_supported()) {
         if (error) *error = RCError(1,
             @"RemoteCall milestone requires an exact supported x1 build");
