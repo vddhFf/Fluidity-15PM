@@ -3231,7 +3231,23 @@ static BOOL RCRunDuoRemoteCall(const RCDuoAnimSpeedOptions *animOptions,
     }
     selfTask = selfProc + o->proc_task;
     targetTask = targetProc + o->proc_task;
-    if (!RCRead32(selfTask + o->task_shared_region_slide,
+    BOOL localSlideOnly = KRWDuoRemoteCallCurrentTarget() ==
+        KRWDuoRemoteCallTarget24B156Phone14;
+    if (localSlideOnly) {
+        intptr_t localSlide = 0;
+        if (!RCDyldSlideForAddress(dlsym(RTLD_DEFAULT, "getpid"),
+                                   &localSlide) ||
+            localSlide < 0 || (uint64_t)localSlide > UINT32_MAX) {
+            operationError = RCError(45,
+                @"could not resolve local dyld shared-cache slide");
+            goto cleanup;
+        }
+        selfSharedCacheSlide = (uint32_t)localSlide;
+        targetSharedCacheSlide = selfSharedCacheSlide;
+        RCLog(logger,
+              @"RC DUO SLIDE local_only=1 dyld_slide=0x%08x target=iPhone14,2-24B156",
+              selfSharedCacheSlide);
+    } else if (!RCRead32(selfTask + o->task_shared_region_slide,
                   &selfSharedCacheSlide, &operationError,
                   @"remote-call self shared-cache slide") ||
         !RCRead32(targetTask + o->task_shared_region_slide,
