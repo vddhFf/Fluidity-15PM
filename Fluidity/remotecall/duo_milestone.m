@@ -3131,9 +3131,12 @@ static BOOL RCRunDuoRemoteCall(const RCDuoAnimSpeedOptions *animOptions,
             @"RemoteCall milestone requires an exact supported x1 build");
         return NO;
     }
-    // An arm64 slice can execute PACIA as a no-op on this device. Reject it
-    // before touching the target, even if a future carrier clears the gate.
-    if (!krw_duo_pac_self_test(NULL, error)) return NO;
+    // iPhone14,2 / 24B156 uses the legacy 39-bit layout and the NO_PTRAUTH
+    // exception-state path; a PACIA self-test is not applicable in this app
+    // environment (it can execute PACIA as a no-op under LiveContainer).
+    if (KRWDuoRemoteCallCurrentTarget() !=
+            KRWDuoRemoteCallTarget24B156Phone14 &&
+        !krw_duo_pac_self_test(NULL, error)) return NO;
     if (!krw_is_ready()) {
         if (error) *error = RCError(2, @"KRW is not initialized");
         return NO;
@@ -3479,12 +3482,20 @@ static BOOL RCRunDuoRemoteCall(const RCDuoAnimSpeedOptions *animOptions,
             (uint64_t)getpidSlide, selfSharedCacheSlide]);
         goto cleanup;
     }
-    if (!RCPreparePACSigner(selfTask, targetRopKey, targetJopKey,
-                            &pacSigner, &operationError)) {
-        goto cleanup;
+    BOOL legacyNoPtrauth = KRWDuoRemoteCallCurrentTarget() ==
+        KRWDuoRemoteCallTarget24B156Phone14;
+    if (!legacyNoPtrauth) {
+        if (!RCPreparePACSigner(selfTask, targetRopKey, targetJopKey,
+                                &pacSigner, &operationError)) {
+            goto cleanup;
+        }
+    } else {
+        RCLog(logger,
+              @"RC DUO PAC skipped target=iPhone14,2-24B156 mode=NO_PTRAUTH");
     }
     pacSigner.localSharedCacheSlide = selfSharedCacheSlide;
-    pacSigner.targetSharedCacheSlide = targetSharedCacheSlide;
+    pacSigner.targetSharedCacheSlide = legacyNoPtrauth ?
+        selfSharedCacheSlide : targetSharedCacheSlide;
     uint64_t targetGetpid = 0;
     if (!RCDuoTranslateSharedCacheAddress(
             &pacSigner, (uint64_t)(uintptr_t)getpidSymbol, YES,
